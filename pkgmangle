@@ -44,6 +44,7 @@ class PkgConfigLine:
         self._value = pair[1].strip()
 
     def __str__(self) -> str:
+        """ Return the string representation of the line """
         match self._type:
             case self.EntryType.unknown:
                 return ''
@@ -53,38 +54,49 @@ class PkgConfigLine:
                 return f'{self._key}: {self._value}'
 
     def line_number(self) -> int:
+        """ Return the original line number of the entry """
         return self._lineno
 
     def _is_entry(self) -> bool:
+        """ Checks if the entry is a relavant line, meaning mangleble """
         return self._type == self.EntryType.entry
 
     def is_requires(self) -> bool:
+        """ Checks if the key is a requirement """
         return self._is_entry() and self._key.startswith('Requires')
 
     def is_libs(self) -> bool:
+        """ Checks if the key is a library listing """
         return self._is_entry() and self._key.startswith('Libs')
 
     def is_private(self) -> bool:
+        """ Check if the key is private """
         return self._is_entry() and self._key.endswith('.private')
 
     def key(self) -> str:
+        """ Returns the entry key """
         return self._key
 
     def value(self) -> str:
+        """ Returns the entry value """
         return self._value
 
     def changeValue(self, val: str):
+        """ Change the entry value """
         self._value = val
 
     def changeKey(self, key: str):
+        """ Change the entry key """
         self._key = key
 
     def clear(self):
+        """ Reset all elements to an empty line """
         self._type = self.EntryType.unknown
         self._key = ''
         self._value = ''
 
     def remove_rpath(self):
+        """ Remove the rpath items from the library elements """
         if self._type != self.EntryType.entry:
             return
         if not self._key.startswith('Lib'):
@@ -94,6 +106,7 @@ class PkgConfigLine:
 
     @staticmethod
     def _remove_word_from(line: str, bad: str) -> str:
+        """ Remove a space seperated word from the line and return a new line """
         return ' '.join([word for word in line.split() if bad not in word])
 
 
