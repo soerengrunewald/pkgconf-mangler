@@ -2,16 +2,15 @@
 
 #include <algorithm>
 #include <array>
-#include <fstream>
-#include <iostream>
+#include <cstdio>
+#include <cstring>
 #include <optional>
-#include <sstream>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 #include <utility>
-#include <vector>
 
+#include <getopt.h>
 
 namespace {
 
@@ -34,49 +33,18 @@ namespace {
      * Test if a container contains a specfic entry
      */
     template<typename ContainerType>
-    bool contains(const ContainerType& c, const std::string& item) {
+    bool contains(ContainerType const& c, std::string const& item) {
         return std::find(c.begin(), c.end(), item) != c.end();
     }
 
 
-    [[maybe_unused]]
-    inline std::string_view to_string(bool v) { return v ? "true" : "false"; }
-
-
-    [[maybe_unused]]
-    inline bool starts_with(std::string const& s, std::string_view const& what) {
-        return s.find(what) != std::string::npos;
-    }
-
-
-    [[maybe_unused]]
-    std::string trim(const std::string& str) {
+    std::string trim(std::string const& str) {
         auto const start = std::find_if_not(str.begin(), str.end(), ::isspace);
         auto const end = std::find_if_not(str.rbegin(), str.rend(), ::isspace).base();
         return (start < end) ? std::string(start, end) : std::string();
     }
 
 
-    [[maybe_unused]]
-    std::vector<std::string> tokenize(std::string const& line, char const seperator = ' ', bool remove_whitespace = true)
-    {
-        std::istringstream input(line);
-        std::vector<std::string> tokens;
-        std::string token;
-
-        while (std::getline(input, token, seperator)) {
-            if (not token.empty()) {
-                if (remove_whitespace)
-                    token = trim(token);
-                tokens.push_back(token);
-            }
-        }
-
-        return tokens;
-    }
-
-
-    [[maybe_unused]]
     std::optional<std::pair<std::string, std::string>> split(std::string const& line, char const seperator = '=')
     {
         size_t const path_seperator_pos = line.find(seperator);
@@ -110,25 +78,23 @@ namespace {
     template<typename KeyValue>
     void merge_private(KeyValue& compiler_options)
     {
-        auto iter = compiler_options.begin();
-        while (iter != compiler_options.end()) {
-            auto const private_pos = iter->first.rfind(".private");
+        for (auto iter = compiler_options.begin(); iter != compiler_options.end(); ++iter) {
+            auto const& key = iter->first;
+            auto const private_pos = key.rfind(".private");
             if (private_pos == std::string::npos) {
                 ++iter;
                 continue;
             }
 
             // we have an .private entry, so we search for the non-private
-            auto const base_key = iter->first.substr(0, private_pos);
-            auto non_private = compiler_options.find(base_key);
+            auto const base_key = key.substr(0, private_pos);
             // did we find one, then append
-            if (non_private != compiler_options.end())
+            if (auto non_private = compiler_options.find(base_key); non_private != compiler_options.end())
                 non_private->second += " " + iter->second;
             else // otherwise we have to create a new entry
                 compiler_options[base_key] = iter->second;
             // in any case we delete the private entry
             iter = compiler_options.erase(iter);
-            ++iter;
         }
     }
 
@@ -137,7 +103,7 @@ namespace {
     void remove_rpath(KeyValue& compiler_options)
     {
         for (auto& entry : compiler_options) {
-            if (not starts_with(entry.first, "Libs"))
+            if (not entry.first.starts_with("Libs"))
                 continue;
 
             auto const& args = entry.second;
@@ -158,7 +124,7 @@ namespace {
 
 
     template<typename KeyValue>
-    void dump(std::ostream& out, KeyValue const& container, std::string_view seperator)
+    void dump(FILE* f, KeyValue const& container, std::string_view seperator)
     {
         static auto const sorted_keys = array_of<std::string>(
             "prefix", "bindir", "includedir", "libdir",
@@ -168,75 +134,114 @@ namespace {
         // first dump everything sorted that should be sorted
         for (auto const& key : sorted_keys) {
             if (auto const entry = container.find(key); entry != container.end())
-                out << key << seperator << entry->second << "\n";
+                fprintf(f, "%s%s%s\n", key.c_str(), seperator.data(), entry->second.c_str());
         }
 
         // then everything else
         for (const auto& pair : container) {
             if (not contains(sorted_keys, pair.first))
-                out << pair.first << seperator << pair.second << "\n";
+                fprintf(f, "%s%s%s\n", pair.first.c_str(), seperator.data(), pair.second.c_str());
         }
     }
 
 
     template<typename KeyValue>
-    void dump(std::ostream& out, KeyValue const& paths, KeyValue const& compiler)
+    void dump(FILE* f, KeyValue const& paths, KeyValue const& compiler)
     {
-        dump(out, paths, "=");
-        out << "\n";
-        dump(out, compiler, ": ");
+        dump(f, paths, "=");
+        fputc('\n', f);
+        dump(f, compiler, ": ");
     }
 
 
     template<typename KeyValue>
     void write_to_file(std::string const& filename, KeyValue const& paths, KeyValue const& compiler)
     {
-        std::ofstream out(filename);
-        if (not out.is_open()) {
-            std::cerr << "Error opening file for writing: " << filename << std::endl;
+        FILE* f = fopen(filename.c_str(), "w");
+        if (!f) {
+            fprintf(stderr, "Error opening file for writing: %s\n", filename.c_str());
             return;
         }
-        dump(out, paths, compiler);
+        dump(f, paths, compiler);
+        fclose(f);
     }
 
 
-    inline bool has_option(std::vector<std::string> const& opts, std::string_view const& opt) {
-        auto const pos = opt.find_first_not_of('-');
-        std::string const short_opt{ opt.substr(pos -1, 2) };
-        std::string const long_opt{ opt };
-        return contains(opts, short_opt) or contains(opts, long_opt);
+    bool getline(FILE* f, std::string& out)
+    {
+        static constexpr std::size_t chunk = 4096;
+
+        if (!f)
+            return false;
+
+        out.clear();
+        char buf[chunk];
+
+        while (true) {
+            if (!std::fgets(buf, sizeof(buf), f)) {
+                // EOF or error. If we already have data, return it as the last line.
+                return not out.empty();
+            }
+            out.append(buf);
+
+            if (auto* nl = static_cast<char*>(std::memchr(buf, '\n', std::strlen(buf))); nl) {
+                if (not out.empty() && out.back() == '\n')
+                    out.pop_back();
+                return true;
+            }
+        }
     }
 
 }
 
 int main(int argc, char *argv[])
 {
-    std::vector<std::string> const args(argv + 1, argv + argc);
+    static const struct option long_options[] = {
+        { "help", no_argument, nullptr, 'h' },
+        { "inline", no_argument, nullptr, 'i' },
+        { "merge", no_argument, nullptr, 'm' },
+        { "remove-rpath", no_argument, nullptr, 'r' },
+        { nullptr, 0, nullptr, 0 }
+    };
+    bool do_write_source = false;
+    bool do_remove_rpath = false;
+    bool do_merge_private = false;
+    int opt = -1;
 
-    if (args.empty() or has_option(args, "--help")) {
-        std::cerr << "Usage: " << argv[0] << " [--inline] [--remove-rpath] [--merge] <pkg-config-file>" << std::endl;
+    while ((opt = getopt_long(argc, argv, "himr", long_options, nullptr)) != -1) {
+        switch (opt) {
+        default:
+            fprintf(stderr, "Try %s --help' for more information.\n", argv[0]);
+            return 1;
+        case 'h':
+            fprintf(stderr, "Usage: %s [--inline] [--remove-rpath] [--merge] <pkg-config-file>\n", argv[0]);
+            return 0;
+        case 'i':
+            do_write_source = true;
+            break;
+        case 'm':
+            do_merge_private = true;
+            break;
+        case 'r':
+            do_remove_rpath = true;
+            break;
+        }
+    }
+
+    int const remaining_args = (argc - ::optind);
+    if (remaining_args != 1) {
+        if (remaining_args < 1)
+            fprintf(stderr, "Missing pkg-config file name.\n");
+        else
+            fprintf(stderr, "To many input files given.\n");
+        fprintf(stderr, "Usage: %s [--inline] [--remove-rpath] [--merge] <pkg-config-file>\n", argv[0]);
         return 1;
     }
 
-    auto const do_write_source = has_option(args, "--inline");
-    auto const do_remove_rpath = has_option(args, "--remove-rpath");
-    auto const do_merge_private = has_option(args, "--merge");
-
-    auto const& filename = args.back();
-
-#if 0
-    std::cout << "Options:\n";
-    std::cout << "  source: " << filename << "\n";
-    std::cout << "  target: " << (do_write_source ? filename : "stdout") << "\n";
-    std::cout << "  - inline: " << to_string(do_write_source) << "\n";
-    std::cout << "  - rpath:  " << to_string(do_remove_rpath) << "\n";
-    std::cout << "  - merge:  " << to_string(do_merge_private) << "\n";
-    std::cout << "\n";
-#endif
-
-    std::ifstream input(filename);
-    if (!input.is_open()) {
-        std::cerr << "Unable to open file: " << filename << std::endl;
+    std::string const filename = argv[::optind];
+    FILE* input = fopen(filename.c_str(), "r");
+    if (!input) {
+        fprintf(stderr, "Unable to open file: %s\n", filename.c_str());
         return 1;
     }
 
@@ -244,13 +249,13 @@ int main(int argc, char *argv[])
     std::unordered_map<std::string, std::string> compilerEntries;
     std::string line;
 
-    while (std::getline(input, line)) {
+    while (getline(input, line)) {
         if (line.empty() or line[0] == '#')
             continue;
         parse_line(line, pathEntries, compilerEntries);
     }
 
-    input.close();
+    fclose(input);
 
     if (do_remove_rpath)
         remove_rpath(compilerEntries);
@@ -261,7 +266,7 @@ int main(int argc, char *argv[])
     if (do_write_source)
         write_to_file(filename, pathEntries, compilerEntries);
     else
-        dump(std::cout, pathEntries, compilerEntries);
+        dump(stdout, pathEntries, compilerEntries);
 
     return 0;
 }
