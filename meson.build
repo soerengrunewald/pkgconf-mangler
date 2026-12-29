@@ -18,4 +18,8 @@ extra_cpp_args = cxx.get_supported_arguments([
   '-Wconversion',
 ])
 
-executable(meson.project_name(), 'main.cc', cpp_args: extra_cpp_args, link_args: ['-static'])
+executable(meson.project_name(), 'main.cc',
+  cpp_args: extra_cpp_args,
+  link_args: ['-static'],
+  install: true,
+)
